@@ -54,6 +54,12 @@ async function syncStaleInstitutionNotifications(): Promise<void> {
   const institutions = await prisma.institution.findMany({ where: { provider: "simplefin" } });
   const now = Date.now();
   for (const i of institutions) {
+    // A deliberately un-synced institution is never "stale" — clear any alert
+    // it raised before being switched off.
+    if (i.syncDisabled) {
+      await resolveLiveNotification("stale_institution", i.id);
+      continue;
+    }
     const isStale = i.status !== "ok" || !i.lastSyncedAt || now - i.lastSyncedAt.getTime() > STALE_MS;
     if (isStale) {
       await upsertLiveNotification("stale_institution", i.id, i.name, i.statusMessage);
@@ -75,7 +81,7 @@ async function syncOrphanedAccountNotifications(): Promise<void> {
   for (const a of candidates) {
     const inst = a.institutionId ? instById.get(a.institutionId) : undefined;
     const isOrphaned =
-      !!inst && inst.status === "ok" && !!inst.lastSyncedAt &&
+      !!inst && !inst.syncDisabled && inst.status === "ok" && !!inst.lastSyncedAt &&
       (!a.lastSyncedAt || inst.lastSyncedAt.getTime() - a.lastSyncedAt.getTime() > ORPHAN_TOLERANCE_MS);
     if (isOrphaned) {
       await upsertLiveNotification("orphaned_account", a.id, a.label ?? a.name, null);

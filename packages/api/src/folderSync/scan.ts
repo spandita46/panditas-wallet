@@ -44,6 +44,29 @@ const TYPE_KEYWORD_TO_ACCOUNT_TYPE: Record<string, string> = {
   loan: "loan",
 };
 
+// Walks FOLDER_SYNC_DIR and its subfolders. `name` is the path relative to the
+// root (e.g. "Wealthsimple/2026-07.csv") — it's what PendingImport.fileName
+// stores, so path.join(FOLDER_SYNC_DIR, fileName) still resolves the file.
+// Dot-prefixed files/folders (Dropbox metadata, .DS_Store) are skipped. Only
+// the root being unreadable throws; an unreadable subfolder is skipped.
+async function listFilesRecursive(root: string, relDir: string): Promise<{ name: string }[]> {
+  let entries;
+  try {
+    entries = await readdir(path.join(root, relDir), { withFileTypes: true });
+  } catch (err) {
+    if (relDir === "") throw err;
+    return [];
+  }
+  const out: { name: string }[] = [];
+  for (const e of entries) {
+    if (e.name.startsWith(".")) continue;
+    const rel = relDir ? path.join(relDir, e.name) : e.name;
+    if (e.isDirectory()) out.push(...(await listFilesRecursive(root, rel)));
+    else if (e.isFile() && EXTENSION_TYPE[path.extname(e.name).toLowerCase()]) out.push({ name: rel });
+  }
+  return out.sort((a, b) => a.name.localeCompare(b.name));
+}
+
 // Manual "Scan folder" trigger only for v1 — no cron, no file-watcher.
 // Dedupes rescans by file content hash, not name/mtime, so a re-dropped copy
 // of an already-processed file is skipped even if it was renamed.
@@ -52,9 +75,9 @@ export async function scanFolder(): Promise<ScanSummary> {
     throw new Error("FOLDER_SYNC_DIR is not configured.");
   }
 
-  let entries;
+  let files: { name: string }[];
   try {
-    entries = await readdir(env.FOLDER_SYNC_DIR, { withFileTypes: true });
+    files = await listFilesRecursive(env.FOLDER_SYNC_DIR, "");
   } catch (err) {
     const code = (err as NodeJS.ErrnoException).code;
     const reason =
@@ -67,7 +90,6 @@ export async function scanFolder(): Promise<ScanSummary> {
             : "it couldn't be read";
     throw new Error(`Can't scan FOLDER_SYNC_DIR (${env.FOLDER_SYNC_DIR}) — ${reason}.`);
   }
-  const files = entries.filter((e) => e.isFile() && EXTENSION_TYPE[path.extname(e.name).toLowerCase()]);
 
   const summary: ScanSummary = { scanned: files.length, staged: 0, skipped: 0, failed: 0 };
   if (files.length === 0) return summary;

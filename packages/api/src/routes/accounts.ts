@@ -77,7 +77,13 @@ export async function accountRoutes(app: FastifyInstance): Promise<void> {
     return reply.code(201).send(toAccountDTO(account));
   });
 
-  // Update a manual account's balance (and snapshot it for history). Admin-only config.
+  // Set an account's balance by hand (and snapshot it for history). Works on
+  // any account: a manual one has no other source, and a synced one may have
+  // lost its feed (e.g. a dropped SimpleFIN connection) while imports never
+  // touch balances. For a synced account the as-of date is also recorded as
+  // balanceAsOf, so sync's stale-balance guard won't let an older replayed
+  // balance overwrite the correction, while a genuinely newer live sync still
+  // takes over. Admin-only config.
   app.patch("/:id/balance", { preHandler: requireRole("admin") }, async (request, reply) => {
     const { id } = request.params as { id: string };
     const parsed = updateBalanceSchema.safeParse(request.body);
@@ -85,22 +91,32 @@ export async function accountRoutes(app: FastifyInstance): Promise<void> {
 
     const existing = await prisma.account.findUnique({ where: { id } });
     if (!existing) return reply.code(404).send({ error: "Account not found" });
-    if (!existing.isManual) {
-      return reply.code(400).send({ error: "Only manual accounts can be edited directly" });
+
+    // A date-only as-of means "end of that day" so it isn't treated as older than
+    // activity later that same day; never in the future.
+    const now = new Date();
+    let asOf = now;
+    if (parsed.data.asOf) {
+      const endOfDay = new Date(`${parsed.data.asOf}T23:59:59.000Z`);
+      if (Number.isNaN(endOfDay.getTime())) return reply.code(400).send({ error: "Invalid date" });
+      asOf = endOfDay > now ? now : endOfDay;
     }
 
     const account = await prisma.account.update({
       where: { id },
-      data: { currentBalance: parsed.data.currentBalance, lastSyncedAt: new Date() },
+      data: {
+        currentBalance: parsed.data.currentBalance,
+        // lastSyncedAt is sync's own marker — only a manual account's "edit" counts as one.
+        ...(existing.isManual ? { lastSyncedAt: now } : { balanceAsOf: asOf }),
+      },
       include: withMergedInto,
     });
     await prisma.balanceSnapshot.create({
-      data: { accountId: account.id, balance: account.currentBalance },
+      data: { accountId: account.id, balance: account.currentBalance, capturedAt: asOf },
     });
     return toAccountDTO(account);
   });
 
-  // Correct a synced account's type/name (the sync guesses the type on first import). Admin-only config.
   app.patch("/:id", { preHandler: requireRole("admin") }, async (request, reply) => {
     const { id } = request.params as { id: string };
     const parsed = updateAccountSchema.safeParse(request.body);

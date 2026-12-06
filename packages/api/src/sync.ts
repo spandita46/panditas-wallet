@@ -421,6 +421,10 @@ export async function syncConnection(connectionId: string): Promise<SyncSummary>
           ? await prisma.institution.findFirst({ where: { provider: "simplefin", connId: org.connId } })
           : null);
 
+      // Feed permanently gone / hand-maintained — leave the institution and its
+      // accounts exactly as they are, even if SimpleFIN still echoes cached data.
+      if (existing?.syncDisabled) continue;
+
       const institution = existing
         ? await prisma.institution.update({
             where: { id: existing.id },
@@ -475,6 +479,7 @@ export async function syncConnection(connectionId: string): Promise<SyncSummary>
         (await prisma.institution.findUnique({
           where: { provider_externalId: { provider: "simplefin", externalId: orgKeyGuess } },
         }));
+      if (existing?.syncDisabled) continue;
       const status = classifySimplefinError(errs[0]!);
       const statusMessage = errs.map((e) => e.msg).join("; ");
 
@@ -521,6 +526,7 @@ export async function syncConnection(connectionId: string): Promise<SyncSummary>
         const status = classifySimplefinError({ msg: reasons[0]! });
         const statusMessage = [...new Set(reasons)].join("; ");
         const existing = allSimplefinInstitutions.find((i) => normalizeInstitutionName(i.name) === key);
+        if (existing?.syncDisabled) continue;
 
         const institution = existing
           ? await prisma.institution.update({

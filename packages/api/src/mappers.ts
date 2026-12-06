@@ -46,6 +46,7 @@ export function toAccountDTO(
     isTracked: account.isTracked,
     ownerUserId: account.ownerUserId,
     lastSyncedAt: account.lastSyncedAt?.toISOString() ?? null,
+    balanceAsOf: account.balanceAsOf?.toISOString() ?? null,
     createdAt: account.createdAt.toISOString(),
     isNew: !account.newAcknowledgedAt,
     mergedIntoId: account.mergedIntoId,

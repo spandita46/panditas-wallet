@@ -28,6 +28,7 @@ interface SimplefinStatus {
     status: string;
     statusMessage: string | null;
     isNew: boolean;
+    syncDisabled: boolean;
     accountCount: number;
     lastSyncedAt: string | null;
   }[];
@@ -178,6 +179,22 @@ export function SettingsPage() {
     onSuccess: invalidate,
   });
 
+  const setBalance = useMutation({
+    mutationFn: (v: { id: string; currentBalance: number; asOf?: string }) =>
+      api.patch(`/accounts/${v.id}/balance`, {
+        currentBalance: v.currentBalance,
+        ...(v.asOf ? { asOf: v.asOf } : {}),
+      }),
+    onSuccess: () => {
+      invalidate();
+      queryClient.invalidateQueries({ queryKey: ["net-worth-history"] });
+    },
+    onError: (err) =>
+      setMessage(
+        err instanceof ApiError ? err.message : "Couldn't update balance",
+      ),
+  });
+
   const setBillDates = useMutation({
     mutationFn: (v: {
       id: string;
@@ -209,6 +226,21 @@ export function SettingsPage() {
     mutationFn: (id: string) =>
       api.patch(`/simplefin/institutions/${id}`, { acknowledgeNew: true }),
     onSuccess: invalidate,
+  });
+
+  const setInstitutionSync = useMutation({
+    mutationFn: (v: { id: string; syncDisabled: boolean }) =>
+      api.patch(`/simplefin/institutions/${v.id}`, {
+        syncDisabled: v.syncDisabled,
+      }),
+    onSuccess: () => {
+      invalidate();
+      queryClient.invalidateQueries({ queryKey: ["notifications"] });
+    },
+    onError: (err) =>
+      setMessage(
+        err instanceof ApiError ? err.message : "Couldn't update institution",
+      ),
   });
 
   const mergeAccount = useMutation({
@@ -384,7 +416,13 @@ export function SettingsPage() {
                     ? `synced ${new Date(i.lastSyncedAt).toLocaleString("en-CA")}`
                     : "never synced"}
                 </p>
-                {i.status !== "ok" && i.statusMessage && (
+                {i.syncDisabled && (
+                  <p className="mt-0.5 text-xs text-slate-500">
+                    Not syncing — balances and transactions are maintained by
+                    hand or by importing statements.
+                  </p>
+                )}
+                {!i.syncDisabled && i.status !== "ok" && i.statusMessage && (
                   <p className="mt-0.5 text-xs text-liability-700">
                     {i.statusMessage}
                   </p>
@@ -399,7 +437,7 @@ export function SettingsPage() {
                     Got it
                   </button>
                 )}
-                {i.status !== "ok" && (
+                {!i.syncDisabled && i.status !== "ok" && (
                   <a
                     href={SIMPLEFIN_BRIDGE_URL}
                     target="_blank"
@@ -409,7 +447,31 @@ export function SettingsPage() {
                     Reconnect ↗
                   </a>
                 )}
-                <StatusBadge status={i.status} />
+                <button
+                  onClick={() => {
+                    if (
+                      i.syncDisabled ||
+                      window.confirm(
+                        `Stop syncing ${i.name}? Its accounts keep their data but won't be updated by SimpleFIN, and sync alerts for it are cleared. You can turn it back on any time.`,
+                      )
+                    ) {
+                      setInstitutionSync.mutate({
+                        id: i.id,
+                        syncDisabled: !i.syncDisabled,
+                      });
+                    }
+                  }}
+                  className="text-xs text-slate-500 hover:underline"
+                >
+                  {i.syncDisabled ? "Resume syncing" : "Stop syncing"}
+                </button>
+                {i.syncDisabled ? (
+                  <span className="rounded-full bg-slate-200 px-2 py-0.5 text-xs font-medium text-slate-600">
+                    manual
+                  </span>
+                ) : (
+                  <StatusBadge status={i.status} />
+                )}
               </div>
             </div>
           ))}
@@ -495,6 +557,7 @@ export function SettingsPage() {
                       dropAccount.mutate(a.id);
                     }
                   }}
+                  onBalance={(v) => setBalance.mutate({ id: a.id, ...v })}
                   onBillDates={(v) => setBillDates.mutate({ id: a.id, ...v })}
                   onSuppressTransactionSync={(v) =>
                     setSuppressTransactionSync.mutate({
@@ -524,6 +587,7 @@ function AccountRow({
   onMerge,
   onUnmerge,
   onDrop,
+  onBalance,
   onBillDates,
   onSuppressTransactionSync,
 }: {
@@ -538,6 +602,7 @@ function AccountRow({
   onMerge: (intoAccountId: string) => void;
   onUnmerge: () => void;
   onDrop: () => void;
+  onBalance: (v: { currentBalance: number; asOf?: string }) => void;
   onBillDates: (v: {
     statementDay: number | null;
     dueDay: number | null;
@@ -550,6 +615,25 @@ function AccountRow({
     account.statementDay?.toString() ?? "",
   );
   const [dueDay, setDueDay] = useState(account.dueDay?.toString() ?? "");
+  const [editingBalance, setEditingBalance] = useState(false);
+  const [balanceInput, setBalanceInput] = useState("");
+  const [balanceAsOf, setBalanceAsOf] = useState("");
+
+  const saveBalance = () => {
+    const n = Number(balanceInput);
+    if (balanceInput.trim() === "" || Number.isNaN(n)) return;
+    onBalance({ currentBalance: n, ...(balanceAsOf ? { asOf: balanceAsOf } : {}) });
+    setEditingBalance(false);
+  };
+
+  // A synced account whose balance hasn't been refreshed in over a week has
+  // most likely lost its feed (e.g. a dropped connection) — worth saying so.
+  const balanceDate = account.balanceAsOf ?? account.lastSyncedAt;
+  const staleDays =
+    !account.isManual && balanceDate
+      ? Math.floor((Date.now() - new Date(balanceDate).getTime()) / 86_400_000)
+      : 0;
+  const balanceIsStale = staleDays > 7;
 
   const commitBillDay = (field: "statementDay" | "dueDay", raw: string) => {
     const n = raw.trim() === "" ? null : Math.min(31, Math.max(1, Number(raw)));
@@ -608,6 +692,14 @@ function AccountRow({
           </span>
         ) : (
           formatMoney(account.currentBalance, account.currency)
+        )}
+        {balanceIsStale && !merged && (
+          <span
+            title="This account's balance hasn't updated from its feed in a while — use Update balance to correct it"
+            className="ml-2 rounded bg-amber-100 px-1.5 py-0.5 text-amber-700"
+          >
+            Balance as of {new Date(balanceDate!).toLocaleDateString()}
+          </span>
         )}
         {account.type === "credit_card" && account.dueDay && !merged && (
           <span className="ml-2 rounded bg-slate-200 px-1.5 py-0.5 text-slate-600">
@@ -739,6 +831,62 @@ function AccountRow({
                   Merge
                 </button>
               </>
+            )}
+            {editingBalance ? (
+              <span className="flex flex-wrap items-center gap-2">
+                <input
+                  type="number"
+                  step="0.01"
+                  autoFocus
+                  value={balanceInput}
+                  onChange={(e) => setBalanceInput(e.target.value)}
+                  onKeyDown={(e) => e.key === "Enter" && saveBalance()}
+                  placeholder="Current balance"
+                  className="w-32 rounded-lg border border-slate-300 px-2 py-1.5 text-sm"
+                />
+                <label
+                  className="flex items-center gap-1.5 text-xs text-slate-500"
+                  title="Optional — the day this balance was true. Defaults to today."
+                >
+                  as of
+                  <input
+                    type="date"
+                    value={balanceAsOf}
+                    max={new Date().toISOString().slice(0, 10)}
+                    onChange={(e) => setBalanceAsOf(e.target.value)}
+                    className="rounded-lg border border-slate-300 px-2 py-1.5 text-sm"
+                  />
+                </label>
+                <button
+                  onClick={saveBalance}
+                  disabled={balanceInput.trim() === "" || Number.isNaN(Number(balanceInput))}
+                  className="rounded-lg bg-accent-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-accent-700 disabled:opacity-50"
+                >
+                  Save
+                </button>
+                <button
+                  onClick={() => setEditingBalance(false)}
+                  className="text-xs text-slate-500 hover:underline"
+                >
+                  Cancel
+                </button>
+              </span>
+            ) : (
+              <button
+                onClick={() => {
+                  setBalanceInput(String(account.currentBalance));
+                  setBalanceAsOf("");
+                  setEditingBalance(true);
+                }}
+                title={
+                  account.isManual
+                    ? "Set this account's balance"
+                    : "Set this account's balance by hand — for an account whose feed has stopped updating"
+                }
+                className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs text-slate-600 hover:bg-slate-100"
+              >
+                Update balance
+              </button>
             )}
             <label
               className="flex items-center gap-1.5 text-xs text-slate-500"

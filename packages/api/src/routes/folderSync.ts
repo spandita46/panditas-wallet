@@ -209,7 +209,7 @@ export async function folderSyncRoutes(app: FastifyInstance): Promise<void> {
 
     try {
       const bytes = await readFile(path.join(env.FOLDER_SYNC_DIR, pending.fileName));
-      return reply.header("Content-Disposition", `attachment; filename="${pending.fileName}"`).send(bytes);
+      return reply.header("Content-Disposition", `attachment; filename="${path.basename(pending.fileName)}"`).send(bytes);
     } catch {
       return reply.code(404).send({ error: "The original file is no longer in the folder sync directory." });
     }

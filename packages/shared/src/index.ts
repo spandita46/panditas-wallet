@@ -115,6 +115,12 @@ export type CreateManualAccountInput = z.infer<typeof createManualAccountSchema>
 
 export const updateBalanceSchema = z.object({
   currentBalance: z.number(),
+  // YYYY-MM-DD the balance is true as of (e.g. the day of a withdrawal read off
+  // the institution's own app). Omitted = now.
+  asOf: z
+    .string()
+    .regex(/^\d{4}-\d{2}-\d{2}$/)
+    .optional(),
 });
 export type UpdateBalanceInput = z.infer<typeof updateBalanceSchema>;
 
@@ -145,6 +151,10 @@ export interface AccountDTO {
   isTracked: boolean;
   ownerUserId: string | null;
   lastSyncedAt: string | null;
+  // When currentBalance was last known to be true — SimpleFIN's own
+  // balance-date, or the as-of date of a manual correction. Null for accounts
+  // that have never reported one. Drives the "balance is stale" hint.
+  balanceAsOf: string | null;
   createdAt: string;
   // True until the user acknowledges a freshly-discovered account (e.g. from
   // a SimpleFIN reconnect) — a deliberate, persisted acknowledgment, not a

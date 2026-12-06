@@ -6,6 +6,7 @@ import { encrypt } from "../crypto.js";
 import { requireRole } from "../auth.js";
 import { claimAccessUrl } from "../simplefin.js";
 import { syncAll } from "../sync.js";
+import { syncLiveConditionNotifications } from "../notificationCenter.js";
 
 const claimSchema = z.object({ setupToken: z.string().min(1), label: z.string().optional() });
 
@@ -71,6 +72,7 @@ export async function simplefinRoutes(app: FastifyInstance): Promise<void> {
         status: i.status,
         statusMessage: i.statusMessage,
         isNew: !i.newAcknowledgedAt,
+        syncDisabled: i.syncDisabled,
         accountCount: i._count.accounts,
         lastSyncedAt: i.lastSyncedAt?.toISOString() ?? null,
       })),
@@ -91,14 +93,23 @@ export async function simplefinRoutes(app: FastifyInstance): Promise<void> {
     return syncAll();
   });
 
-  // Dismiss the "New" badge on a freshly-discovered institution.
+  // Dismiss the "New" badge on a freshly-discovered institution, or switch its
+  // sync off/on (for a feed that's permanently gone — see Institution.syncDisabled).
   app.patch("/institutions/:id", { preHandler: requireRole("admin") }, async (request, reply) => {
     const { id } = request.params as { id: string };
-    const parsed = z.object({ acknowledgeNew: z.literal(true) }).safeParse(request.body);
+    const parsed = z
+      .union([z.object({ acknowledgeNew: z.literal(true) }), z.object({ syncDisabled: z.boolean() })])
+      .safeParse(request.body);
     if (!parsed.success) return reply.code(400).send({ error: "Invalid input" });
     const existing = await prisma.institution.findUnique({ where: { id } });
     if (!existing) return reply.code(404).send({ error: "Institution not found" });
-    await prisma.institution.update({ where: { id }, data: { newAcknowledgedAt: new Date() } });
+    if ("syncDisabled" in parsed.data) {
+      await prisma.institution.update({ where: { id }, data: { syncDisabled: parsed.data.syncDisabled } });
+      // Re-evaluate the stale/orphaned alerts now rather than at the next sync.
+      await syncLiveConditionNotifications();
+    } else {
+      await prisma.institution.update({ where: { id }, data: { newAcknowledgedAt: new Date() } });
+    }
     return reply.code(204).send();
   });
 

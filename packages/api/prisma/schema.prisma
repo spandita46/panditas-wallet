@@ -108,6 +108,12 @@ model Institution {
   updatedAt  DateTime            @updatedAt
   // Null = unacknowledged "new". Pre-existing rows backfilled to createdAt.
   newAcknowledgedAt DateTime?
+  // The feed for this institution is permanently gone (e.g. SimpleFIN dropped
+  // the connection) and its accounts are maintained by hand/import instead.
+  // Sync skips it entirely — no status/balance writes, no broken-connection
+  // alerts, no stale/orphaned notifications — so a stray cached reply can't
+  // overwrite hand-set balances or recreate it as a phantom institution.
+  syncDisabled Boolean @default(false)
 
   accounts  Account[]
   syncRuns  SyncRun[]
